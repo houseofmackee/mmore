@@ -302,7 +302,7 @@ pub struct Cli {
     #[arg(long)]
     pub watch: bool,
 
-    /// Display binary files anyway.
+    /// Open binary files as text instead of as a hex dump (`x` switches).
     #[arg(long)]
     pub force: bool,
 

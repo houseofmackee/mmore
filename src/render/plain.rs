@@ -15,6 +15,11 @@ pub fn set_tab_width(width: usize) {
     TAB_WIDTH.store(width.max(1), Ordering::Relaxed);
 }
 
+/// The distance between tab stops.
+pub fn tab_width() -> usize {
+    TAB_WIDTH.load(Ordering::Relaxed)
+}
+
 /// Render text into lines, expanding tabs and making control characters visible.
 pub fn render(text: &str) -> Vec<Line> {
     text.lines().map(|l| sanitize(&Line::plain(l))).collect()
@@ -38,7 +43,7 @@ pub fn sanitize(line: &Line) -> Line {
         return line.clone();
     }
 
-    let tab = TAB_WIDTH.load(Ordering::Relaxed);
+    let tab = tab_width();
     let mut out = Line::default();
     let mut col = 0;
     let mut buf = String::new();

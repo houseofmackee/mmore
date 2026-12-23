@@ -5,7 +5,7 @@
 //! keeps its plain source lines for the raw view.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::render::Rendered;
 use crate::render::code;
+use crate::render::hex;
 use crate::render::markdown::{self, MdOptions};
 use crate::stream::Stream;
 use crate::style::{Line, Span, Style};
@@ -156,20 +157,78 @@ pub struct File {
     pub raw: Vec<Line>,
     /// Input that is still being read (a pipe), shown as plain text.
     pub stream: Option<Arc<Stream>>,
+    /// The bytes of a binary file, which can be shown as a hex dump. Its
+    /// `raw` lines are then the text view (see `hex::text`).
+    pub binary: Option<Binary>,
+}
+
+/// A binary file: its bytes, the hex dump (made when first shown), and which
+/// of the two views is shown.
+pub struct Binary {
+    bytes: Vec<u8>,
+    dump: OnceLock<Vec<Line>>,
+    /// The hex dump is shown, rather than the text view.
+    pub hex: bool,
+}
+
+impl Binary {
+    pub fn new(bytes: Vec<u8>, hex: bool) -> Self {
+        Binary {
+            bytes,
+            dump: OnceLock::new(),
+            hex,
+        }
+    }
+
+    pub fn dump(&self) -> &[Line] {
+        self.dump.get_or_init(|| hex::dump(&self.bytes))
+    }
+
+    /// The dump line showing the start of text line `line`.
+    pub fn dump_row(&self, line: usize) -> usize {
+        let start = if line == 0 {
+            0
+        } else {
+            self.bytes
+                .iter()
+                .enumerate()
+                .filter(|&(_, &b)| b == b'\n')
+                .nth(line - 1)
+                .map_or(self.bytes.len(), |(i, _)| i + 1)
+        };
+        hex::row_of_offset(start.min(self.bytes.len().saturating_sub(1)))
+    }
+
+    /// The text line with the first byte of dump line `row`.
+    pub fn text_line(&self, row: usize) -> usize {
+        let offset = (row * hex::BYTES_PER_LINE).min(self.bytes.len());
+        self.bytes[..offset].iter().filter(|&&b| b == b'\n').count()
+    }
 }
 
 impl File {
     /// The file's plain lines so far.
     fn plain_lines(&self) -> Vec<Line> {
+        if let Some(dump) = self.hex_dump() {
+            return dump.to_vec();
+        }
         match &self.stream {
             Some(stream) => stream.lines_from(0),
             None => self.raw.clone(),
         }
     }
 
-    /// Number of source lines so far.
+    /// Number of source lines so far (dump lines in the hex view).
     pub fn line_count(&self) -> usize {
+        if let Some(dump) = self.hex_dump() {
+            return dump.len();
+        }
         self.stream.as_ref().map_or(self.raw.len(), |s| s.len())
+    }
+
+    /// The hex dump, if that is what is shown.
+    pub fn hex_dump(&self) -> Option<&[Line]> {
+        self.binary.as_ref().filter(|b| b.hex).map(Binary::dump)
     }
 }
 
@@ -197,6 +256,9 @@ impl Document {
     /// lines of that file.
     pub fn render_file(&self, index: usize, width: usize, raw: bool) -> Rendered {
         let file = &self.files[index];
+        if let Some(dump) = file.hex_dump() {
+            return fixed(dump);
+        }
         if let Some(stream) = &file.stream {
             return fixed(&stream.lines_from(0));
         }
@@ -406,6 +468,7 @@ mod tests {
             content,
             raw: plain::render(raw),
             stream: None,
+            binary: None,
         }
     }
 

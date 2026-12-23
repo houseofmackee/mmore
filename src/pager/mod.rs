@@ -772,6 +772,22 @@ impl<'a> Pager<'a> {
                 };
                 self.message = Some(format!("Showing {what}"));
             }
+            Action::ToggleHex => {
+                let anchor = self.view.anchor();
+                let Some(binary) = self.doc.files[self.file].binary.as_mut() else {
+                    self.message = Some("Not a binary file: only those have a hex view".into());
+                    return Flow::Continue;
+                };
+                let anchor = if binary.hex {
+                    binary.text_line(anchor)
+                } else {
+                    binary.dump_row(anchor)
+                };
+                binary.hex = !binary.hex;
+                let what = if binary.hex { "hex dump" } else { "text" };
+                self.layout(anchor);
+                self.message = Some(format!("Showing {what} (x switches back)"));
+            }
             Action::Help => self.layout_help(),
             Action::Follow => {
                 self.follow = true;
@@ -1596,11 +1612,26 @@ impl<'a> Pager<'a> {
 
     /// Show `file` instead of the current one, keeping the place (or staying at
     /// the end).
-    fn replace_file(&mut self, file: File) {
+    fn replace_file(&mut self, mut file: File) {
         let at_end = self.view.vp.at_end() && self.view.vp.top > 0;
+        let mut anchor = self.view.anchor();
+        let old = &self.doc.files[self.file].binary;
+        // A binary file stays in the view it was in; the place is kept
+        // also when the file became binary or stopped being binary.
+        if let (Some(old), Some(new)) = (old, &mut file.binary) {
+            new.hex = old.hex;
+        }
+        let new = &file.binary;
+        match (
+            old.as_ref().filter(|b| b.hex),
+            new.as_ref().filter(|b| b.hex),
+        ) {
+            (Some(old), None) => anchor = old.text_line(anchor),
+            (None, Some(new)) => anchor = new.dump_row(anchor),
+            _ => {}
+        }
         self.doc.files[self.file] = file;
         self.doc.start_highlighting_file(self.file);
-        let anchor = self.view.anchor();
         self.layout(anchor);
         if at_end {
             self.view.vp.top = self.view.vp.max_top();
@@ -1926,7 +1957,9 @@ impl<'a> Pager<'a> {
                 status.push_str(&format!("  Next file: {next} (Space or :n)"));
             }
         }
-        if self.raw {
+        if self.doc.files[self.file].hex_dump().is_some() {
+            status.push_str("  [hex]");
+        } else if self.raw {
             status.push_str("  [source]");
         }
         if let Some(filter) = &self.filter {
@@ -2344,6 +2377,7 @@ mod tests {
                     },
                     raw: plain::render(text),
                     stream: None,
+                    binary: None,
                 })
                 .collect(),
             width: None,
@@ -2600,6 +2634,60 @@ mod tests {
         assert!(p.message.is_none());
     }
 
+    /// A document with one binary file, as `main` loads it.
+    fn binary_doc(bytes: &[u8]) -> Document {
+        let mut d = doc(&[]);
+        d.files.push(File {
+            name: "a.bin".into(),
+            path: None,
+            url: None,
+            content: Section::Plain,
+            raw: crate::render::hex::text(bytes),
+            stream: None,
+            binary: Some(crate::document::Binary::new(bytes.to_vec(), true)),
+        });
+        d
+    }
+
+    #[test]
+    fn hex_toggle_keeps_place() {
+        // 40 lines of 32 bytes: line n starts at byte 32 * n, dump row 2 * n.
+        let mut bytes = Vec::new();
+        for n in 0..40u8 {
+            bytes.extend_from_slice(&[0, b'A' + n]);
+            bytes.extend_from_slice(&[b'a'; 29]);
+            bytes.push(b'\n');
+        }
+        let mut p = Pager::new(binary_doc(&bytes), &OPTS, 80, 10);
+        assert!(plain_screen(&p).contains("00000000: 0041 6161"));
+        assert!(plain_screen(&p).contains("[hex]"));
+        press(&mut p, "20g");
+        assert_eq!(p.view.anchor(), 19);
+        press(&mut p, "x");
+        assert_eq!(p.message.as_deref(), Some("Showing text (x switches back)"));
+        // Row 19 is the second half of line 9.
+        assert_eq!(p.view.anchor(), 9);
+        assert!(plain_screen(&p).contains("^@Jaaa"));
+        assert!(!plain_screen(&p).contains("[hex]"));
+        press(&mut p, "x");
+        assert_eq!(p.view.anchor(), 18);
+        assert!(plain_screen(&p).contains("00000120: 004a"));
+    }
+
+    #[test]
+    fn hex_toggle_needs_a_binary_file() {
+        let d = doc(&[("a.txt", "text\n")]);
+        let mut p = Pager::new(d, &OPTS, 80, 10);
+        press(&mut p, "x");
+        assert!(
+            p.message
+                .as_deref()
+                .unwrap()
+                .starts_with("Not a binary file")
+        );
+        assert!(screen(&p).contains("text"));
+    }
+
     #[test]
     fn raw_toggle_keeps_place() {
         let md = format!("# Title\n\n{}", "para\n\n".repeat(30));
@@ -2668,6 +2756,7 @@ mod tests {
             content: Section::Code(Arc::clone(&lazy)),
             raw: plain::render(text),
             stream: None,
+            binary: None,
         });
         let opts = Options {
             color: ColorMode::TrueColor,
@@ -2725,7 +2814,7 @@ mod tests {
     /// A document with one streamed file fed through a pipe.
     fn streamed() -> (Document, std::io::PipeWriter) {
         let (reader, writer) = std::io::pipe().unwrap();
-        let stream = Stream::spawn(reader, "(standard input)".into(), false, false, true);
+        let stream = Stream::spawn(reader, "(standard input)".into(), false, true);
         let mut d = doc(&[]);
         d.files.push(File {
             name: "(standard input)".into(),
@@ -2734,6 +2823,7 @@ mod tests {
             content: Section::Plain,
             raw: Vec::new(),
             stream: Some(stream),
+            binary: None,
         });
         (d, writer)
     }
@@ -3001,6 +3091,7 @@ mod tests {
             content: Section::Code(Arc::clone(&lazy)),
             raw: plain::render(text),
             stream: None,
+            binary: None,
         });
         let opts = Options {
             color: ColorMode::TrueColor,
@@ -3025,6 +3116,7 @@ mod tests {
                 content: Section::Plain,
                 raw: plain::render("edited 1\nedited 2\n"),
                 stream: None,
+                binary: None,
             })
         };
         let opts = Options {
@@ -3130,6 +3222,7 @@ mod tests {
             content: Section::Plain,
             raw: plain::render(&text),
             stream: None,
+            binary: None,
         })
     }
 
@@ -3155,6 +3248,7 @@ mod tests {
             content: Section::Markdown(text.clone()),
             raw: plain::render(&text),
             stream: None,
+            binary: None,
         })
     }
 

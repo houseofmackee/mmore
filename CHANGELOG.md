@@ -5,6 +5,23 @@ section here, so a version can only be released once it has one.
 
 ## [Unreleased]
 
+### Added
+
+- Binary files open as a hex dump in the style of `xxd` (offset, hex bytes in
+  pairs, and the bytes as text), with bytes colored by kind: NUL, printable,
+  whitespace, control, and non-ASCII. Before, they were skipped with a "Not a
+  text file" message. This works for files, piped input, compressed files,
+  and web addresses; printed output (not in the pager) matches `xxd` exactly.
+- `x` switches a binary file between the hex dump and text, keeping the
+  place. `--force` opens binary files as text first.
+
+### Changed
+
+- The text view of a binary file shows everything that is not printable text
+  as a colored code: control characters in caret notation (`^@`, `^[`), bytes
+  that are not UTF-8 as `<ff>` (instead of `�`), and invisible or
+  direction-changing characters (such as U+200B and U+202E) as `<U+202E>`.
+
 ## [0.9.0] - 2026-11-03
 
 ### Added

@@ -2,6 +2,7 @@
 
 pub mod code;
 pub mod escapes;
+pub mod hex;
 pub mod markdown;
 pub mod plain;
 pub mod symbols;

@@ -30,17 +30,18 @@ struct State {
     binary: bool,
     /// The raw text, kept only until the caller knows whether it needs it.
     text: Option<String>,
+    /// All of the input, if it is binary (see `take_binary`).
+    bytes: Option<Vec<u8>>,
 }
 
 impl Stream {
     /// Start reading `reader` in the background. With `keep_text`, the raw text is
-    /// also kept (see `take_text`). Unless `force` is set, input that looks binary
-    /// is replaced by a short message, as for files. With `colors`, colors in the
-    /// input become styles (see `plain::render_colored`).
+    /// also kept (see `take_text`). Input that looks binary is read whole and
+    /// kept as bytes (see `take_binary`). With `colors`, colors in the input
+    /// become styles (see `plain::render_colored`).
     pub fn spawn(
         reader: impl Read + Send + 'static,
         name: String,
-        force: bool,
         keep_text: bool,
         colors: bool,
     ) -> Arc<Stream> {
@@ -50,11 +51,12 @@ impl Stream {
                 done: false,
                 binary: false,
                 text: keep_text.then(String::new),
+                bytes: None,
             }),
             changed: Condvar::new(),
         });
         let worker = Arc::clone(&stream);
-        thread::spawn(move || worker.read_all(reader, &name, force, colors));
+        thread::spawn(move || worker.read_all(reader, &name, colors));
         stream
     }
 
@@ -62,11 +64,12 @@ impl Stream {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn read_all(&self, reader: impl Read, name: &str, force: bool, colors: bool) {
+    fn read_all(&self, reader: impl Read, name: &str, colors: bool) {
         let mut parser = colors.then(Parser::new);
         let mut reader = BufReader::with_capacity(64 * 1024, reader);
         let mut buf = Vec::new();
-        let mut sniffed = 0;
+        // The bytes read while it could still turn out to be binary.
+        let mut head = Vec::new();
         let mut batch = Vec::new();
         let mut text = String::new();
         loop {
@@ -75,12 +78,21 @@ impl Stream {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
             }
-            if !force && sniffed < SNIFF_LEN {
-                let end = buf.len().min(SNIFF_LEN - sniffed);
-                sniffed += buf.len();
-                if looks_binary(&buf[..end]) {
-                    self.binary(name);
+            if head.len() < SNIFF_LEN {
+                let end = buf.len().min(SNIFF_LEN - head.len());
+                let binary = looks_binary(&buf[..end]);
+                head.extend_from_slice(&buf);
+                if binary {
+                    // Known to be binary from now on (see `take_binary`), while
+                    // the rest is read.
+                    self.state().binary = true;
+                    self.changed.notify_all();
+                    let _ = reader.read_to_end(&mut head);
+                    self.binary(name, head);
                     return;
+                }
+                if head.len() >= SNIFF_LEN {
+                    head = Vec::new();
                 }
             }
             let decoded = String::from_utf8_lossy(&buf);
@@ -114,8 +126,9 @@ impl Stream {
         self.changed.notify_all();
     }
 
-    fn binary(&self, name: &str) {
+    fn binary(&self, name: &str, bytes: Vec<u8>) {
         let mut state = self.state();
+        // Shown only if the lines before were shown already (see `take_binary`).
         state.lines = vec![
             Line::default(),
             Line::plain(format!("******** {name}: Not a text file ********")),
@@ -124,8 +137,19 @@ impl Stream {
         state.binary = true;
         state.done = true;
         state.text = None;
+        state.bytes = Some(bytes);
         drop(state);
         self.changed.notify_all();
+    }
+
+    /// All of the input, if it is known to be binary by now (then waits until
+    /// it has all been read). `None` for text, if not known yet, or if taken before.
+    pub fn take_binary(&self) -> Option<Vec<u8>> {
+        if !self.is_binary() {
+            return None;
+        }
+        self.wait_for(usize::MAX, None);
+        self.state().bytes.take()
     }
 
     pub fn len(&self) -> usize {
@@ -210,7 +234,7 @@ mod tests {
     #[test]
     fn reads_lines_like_plain_render() {
         let input = "a\r\nb\tc\n\x1b[31m\nlast";
-        let s = Stream::spawn(Cursor::new(input), "x".into(), false, true, false);
+        let s = Stream::spawn(Cursor::new(input), "x".into(), true, false);
         assert_eq!(s.wait_for(usize::MAX, None), (4, true));
         assert_eq!(texts(&s.lines_from(0)), texts(&plain::render(input)));
         assert_eq!(s.take_text().as_deref(), Some(input));
@@ -221,19 +245,37 @@ mod tests {
     #[test]
     fn colors_carry_across_lines_like_render_colored() {
         let input = "\x1b[31mred\nstill red\x1b[0m\nplain\n";
-        let s = Stream::spawn(Cursor::new(input), "x".into(), false, false, true);
+        let s = Stream::spawn(Cursor::new(input), "x".into(), false, true);
         s.wait_for(usize::MAX, None);
         assert_eq!(s.lines_from(0), plain::render_colored(input));
         assert!(s.line(1).unwrap().spans[0].style.fg.is_some());
     }
 
     #[test]
-    fn binary_input_becomes_a_message() {
+    fn binary_input_is_kept_as_bytes() {
+        let input = b"ab\0cd\n".repeat(2000);
+        let s = Stream::spawn(Cursor::new(input.clone()), "x".into(), true, true);
+        s.wait_for(1, None);
+        assert_eq!(s.take_binary(), Some(input));
+        assert!(s.is_binary());
+        assert!(s.take_text().is_none());
+        assert!(s.take_binary().is_none());
+    }
+
+    #[test]
+    fn text_input_has_no_bytes() {
+        let s = Stream::spawn(Cursor::new("a\nb\n"), "x".into(), true, true);
+        s.wait_for(1, None);
+        assert!(s.take_binary().is_none());
+        assert_eq!(s.take_text().as_deref(), Some("a\nb\n"));
+    }
+
+    #[test]
+    fn binary_after_shown_lines_becomes_a_message() {
         let s = Stream::spawn(
-            Cursor::new(b"ab\0cd\n".to_vec()),
+            Cursor::new(b"ab\n\0cd\n".to_vec()),
             "(standard input)".into(),
             false,
-            true,
             true,
         );
         s.wait_for(usize::MAX, None);
@@ -242,16 +284,6 @@ mod tests {
             s.line(1).unwrap().text(),
             "******** (standard input): Not a text file ********"
         );
-        assert!(s.take_text().is_none());
-        let forced = Stream::spawn(
-            Cursor::new(b"ab\0cd\n".to_vec()),
-            "x".into(),
-            true,
-            false,
-            true,
-        );
-        forced.wait_for(usize::MAX, None);
-        assert_eq!(forced.line(0).unwrap().text(), "ab^@cd");
     }
 
     /// A reader fed from a channel, so the test controls when input arrives.
@@ -275,7 +307,7 @@ mod tests {
     #[test]
     fn lines_appear_while_input_is_still_open() {
         let (tx, rx) = mpsc::channel();
-        let s = Stream::spawn(Feed(rx, Vec::new()), "x".into(), false, false, true);
+        let s = Stream::spawn(Feed(rx, Vec::new()), "x".into(), false, true);
         tx.send(b"one\ntwo\n".to_vec()).unwrap();
         assert_eq!(s.wait_for(2, Some(Duration::from_secs(5))), (2, false));
         // No more input yet: waiting times out without the input ending.

@@ -12,6 +12,7 @@ mmore src/main.rs        # highlighted code
 git log | mmore          # paging piped input
 mmore -n a.txt b.txt     # several files, with line numbers
 mmore https://github.com/houseofmackee/mmore   # a repository's README
+mmore /bin/ls            # binary files as a hex dump, as xxd shows them
 ```
 
 ## Install
@@ -102,6 +103,7 @@ mmore --man > ~/.local/share/man/man1/mmore.1
 | `:n` / `:p` | Next / previous file |
 | `=`, `:f`, `Ctrl-G` | Show the file name and line number |
 | `r` | Switch between the rendered view and the raw source |
+| `x` | Switch a binary file between the hex dump and text |
 | `m` + letter, `'` + letter | Mark the current place / go back to that mark |
 | `''` | Go back to where you were before the last jump |
 | `Tab` / `Shift-Tab` | Select the next / previous link (Markdown) |
@@ -166,7 +168,7 @@ followed by `&error` shows new errors only.
 | `-X`, `--keep-screen` | Leave the last screen in the terminal after quitting |
 | `--mouse` | Scroll with the mouse wheel and click links (see below) |
 | `--show-escapes` | Show escape codes in plain text (`^[[31m`) instead of their colors |
-| `--force` | Show binary files anyway |
+| `--force` | Open binary files as text instead of as a hex dump (`x` switches) |
 
 Run `mmore --help` for the full list.
 

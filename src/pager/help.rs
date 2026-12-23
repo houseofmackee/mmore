@@ -56,6 +56,7 @@ pub const KEYS: &[(&str, &str)] = &[
     (":n  :p", "Next / previous file"),
     (":f  =  Ctrl-G", "Show file name and line number"),
     ("r", "Toggle rendered view and raw source"),
+    ("x", "Toggle hex dump and text (binary files)"),
     ("mX  'X", "Mark this place as letter X / go back to mark X"),
     ("''", "Go back to where you were before the last jump"),
     (

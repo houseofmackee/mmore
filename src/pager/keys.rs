@@ -21,6 +21,8 @@ pub enum Action {
     Command,
     ShowPosition,
     ToggleRaw,
+    /// Switch a binary file between the hex dump and the text view (`x`).
+    ToggleHex,
     Help,
     /// Go to the end and keep following new input (`F`, as in less).
     Follow,
@@ -91,6 +93,7 @@ pub const ACTIONS: &[(&str, Action)] = &[
     ("command", Action::Command),
     ("show-position", Action::ShowPosition),
     ("toggle-raw", Action::ToggleRaw),
+    ("toggle-hex", Action::ToggleHex),
     ("toggle-wrap", Action::ToggleWrap),
     ("scroll-left", Action::ScrollLeft),
     ("scroll-right", Action::ScrollRight),
@@ -280,6 +283,7 @@ pub fn map(key: KeyEvent) -> Action {
         KeyCode::Char(':') => Action::Command,
         KeyCode::Char('=') => Action::ShowPosition,
         KeyCode::Char('r') => Action::ToggleRaw,
+        KeyCode::Char('x') => Action::ToggleHex,
         KeyCode::Char('m') => Action::SetMark,
         KeyCode::Char('\'') => Action::GoToMark,
         KeyCode::Char('h' | 'H') | KeyCode::F(1) => Action::Help,
@@ -439,6 +443,7 @@ mod tests {
         assert_eq!(map(key(KeyCode::Char(':'))), Action::Command);
         assert_eq!(map(key(KeyCode::Char('='))), Action::ShowPosition);
         assert_eq!(map(key(KeyCode::Char('r'))), Action::ToggleRaw);
+        assert_eq!(map(key(KeyCode::Char('x'))), Action::ToggleHex);
         assert_eq!(map(key(KeyCode::Char('m'))), Action::SetMark);
         assert_eq!(map(key(KeyCode::Char('\''))), Action::GoToMark);
         assert_eq!(map(key(KeyCode::Char('h'))), Action::Help);

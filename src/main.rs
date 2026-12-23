@@ -24,7 +24,7 @@ use syntect::highlighting::Theme;
 use ansi::{ColorMode, When};
 use cli::Cli;
 use detect::Kind;
-use document::{Document, File, LazyHighlight, Section};
+use document::{Binary, Document, File, LazyHighlight, Section};
 use source::{Origin, Source};
 use stream::Stream;
 use style::Line;
@@ -246,22 +246,9 @@ fn collect(cli: &Cli, origins: &[Origin], settings: &Settings) -> (Document, boo
                 continue;
             }
         };
-        let name = source.origin.display_name();
 
-        if source.is_binary() && !cli.force {
-            let message = vec![
-                Line::default(),
-                Line::plain(format!("******** {name}: Not a text file ********")),
-                Line::default(),
-            ];
-            files.push(File {
-                name,
-                path: None,
-                url: None,
-                content: Section::Plain,
-                raw: message,
-                stream: None,
-            });
+        if source.is_binary() {
+            files.push(binary_file(cli, &Naming::of(&source.origin), source.bytes));
             continue;
         }
 
@@ -292,14 +279,16 @@ fn collect(cli: &Cli, origins: &[Origin], settings: &Settings) -> (Document, boo
 fn remote_file(cli: &Cli, settings: &Settings, url: &str) -> Result<File, String> {
     let mut target = remote::Target::of(url);
     let bytes = remote::fetch(&mut target)?;
-    if source::looks_binary(&bytes) && !cli.force {
-        return Err("not a text file (use --force to show it anyway)".into());
-    }
     let naming = Naming {
         name: url.to_string(),
         detect: Origin::File(target.detect.clone()),
         path: None,
     };
+    if source::looks_binary(&bytes) {
+        let mut file = binary_file(cli, &naming, bytes);
+        file.url = Some(target.base);
+        return Ok(file);
+    }
     let text = String::from_utf8_lossy(&bytes).into_owned();
     let mut file = text_file(cli, &naming, text, settings);
     file.url = Some(target.base);
@@ -359,6 +348,21 @@ fn text_file(cli: &Cli, naming: &Naming, text: String, settings: &Settings) -> F
         raw,
         content,
         stream: None,
+        binary: None,
+    }
+}
+
+/// A binary file, shown as a hex dump (or, with `--force`, as text with every
+/// byte that is not printable shown as a code). `x` switches between the two.
+fn binary_file(cli: &Cli, naming: &Naming, bytes: Vec<u8>) -> File {
+    File {
+        name: naming.name.clone(),
+        path: naming.path.clone(),
+        url: None,
+        content: Section::Plain,
+        raw: render::hex::text(&bytes),
+        stream: None,
+        binary: Some(Binary::new(bytes, !cli.force)),
     }
 }
 
@@ -400,14 +404,11 @@ fn stream_input(
     language: Option<&str>,
 ) -> File {
     let name = naming.name.clone();
-    let stream = Stream::spawn(
-        reader,
-        name.clone(),
-        cli.force,
-        settings.render,
-        !cli.show_escapes,
-    );
+    let stream = Stream::spawn(reader, name.clone(), settings.render, !cli.show_escapes);
     stream.wait_for(1, Some(FIRST_LINE_WAIT));
+    if let Some(bytes) = stream.take_binary() {
+        return binary_file(cli, naming, bytes);
+    }
     if settings.render && !stream.is_binary() {
         let first = stream.line(0).map(|l| l.text()).unwrap_or_default();
         let kind = detect::detect(assets::syntaxes(), &naming.detect, &first, language);
@@ -425,6 +426,7 @@ fn stream_input(
         content: Section::Plain,
         raw: Vec::new(),
         stream: Some(stream),
+        binary: None,
     }
 }
 
@@ -500,8 +502,8 @@ fn output(cli: &Cli, settings: &Settings, document: Document, view: View) -> io:
             }
             None => (Source::load(origin.clone()).ok()?, Naming::of(&origin)),
         };
-        if source.is_binary() && !cli.force {
-            return None;
+        if source.is_binary() {
+            return Some(binary_file(cli, &naming, source.bytes));
         }
         Some(text_file(cli, &naming, source.text(), settings))
     };

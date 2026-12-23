@@ -72,12 +72,12 @@ fn directory_is_an_error() {
 }
 
 #[test]
-fn binary_file_is_skipped() {
+fn binary_file_is_shown_as_hex() {
     mmore()
         .arg("tests/fixtures/binary.bin")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Not a text file"));
+        .stdout("00000000: 4249 4e00 0102 6461 7461                 BIN...data\n");
 }
 
 #[test]
@@ -87,6 +87,13 @@ fn force_shows_binary_file() {
         .assert()
         .success()
         .stdout("BIN^@^A^Bdata\n");
+    // Bytes that are not UTF-8 and invisible characters are shown as codes too.
+    mmore()
+        .arg("--force")
+        .write_stdin(b"a\0\xff\xe2\x80\xae\n".to_vec())
+        .assert()
+        .success()
+        .stdout("a^@<ff><U+202E>\n");
 }
 
 const ESC: &str = "\x1b[";
@@ -499,14 +506,12 @@ fn piped_input_is_copied_before_it_ends() {
 }
 
 #[test]
-fn piped_binary_input_is_detected() {
+fn piped_binary_input_is_shown_as_hex() {
     mmore()
         .write_stdin(b"PNG\0\x01\x02".to_vec())
         .assert()
         .success()
-        .stdout(predicate::str::contains(
-            "(standard input): Not a text file",
-        ));
+        .stdout("00000000: 504e 4700 0102                           PNG...\n");
 }
 
 #[test]
